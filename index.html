@@ -122,8 +122,9 @@ main{flex:1;width:100%;}
 .list-header{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:22px;flex-wrap:wrap;gap:14px;}
 .list-header h1{font-size:26px;margin:0 0 4px;}
 .list-header p{margin:0;color:var(--muted);font-size:14px;max-width:520px;}
-.sort-box{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--muted);}
-.sort-box select{font:inherit;font-size:14px;font-weight:400;color:inherit;padding:8px 10px;border:1px solid var(--line, #d9d4c7);border-radius:8px;background:#fff;min-width:260px;max-width:100%;}
+.sort-row{display:flex;justify-content:flex-end;margin:-8px 0 6px;}
+.sort-box{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);opacity:.7;}
+.sort-box select{font:inherit;font-size:11px;color:inherit;background:transparent;border:0;padding:2px 0;max-width:170px;text-align:right;cursor:pointer;}
 .empty-state{
   border:2px dashed var(--line-2);border-radius:var(--radius);padding:50px 24px;text-align:center;color:var(--muted);
   background:repeating-linear-gradient(-45deg, #fff 0 14px, #F3F9FE 14px 28px);
@@ -1506,11 +1507,11 @@ function render(){
 
 /* ---------- orden de la lista de informes (solo afecta cómo se ve la lista) ---------- */
 const SORT_OPTIONS = [
-  {v:'fecha-desc', l:'Fecha de inspección (más reciente primero)'},
-  {v:'fecha-asc',  l:'Fecha de inspección (más antigua primero)'},
+  {v:'fecha-desc', l:'Fecha: recientes primero'},
+  {v:'fecha-asc',  l:'Fecha: antiguos primero'},
   {v:'mod-desc',   l:'Última modificación'},
-  {v:'cliente',    l:'Cliente (A–Z)'},
-  {v:'comuna',     l:'Comuna (A–Z)'},
+  {v:'cliente',    l:'Cliente A–Z'},
+  {v:'comuna',     l:'Comuna A–Z'},
   {v:'tipo',       l:'Tipo de siniestro'},
   {v:'pendiente',  l:'Sin finalizar primero'},
 ];
@@ -1564,14 +1565,16 @@ function renderList(){
             <h1>Mis informes</h1>
             <p>Inspecciones de siniestros por sismo, viento, lluvia, rotura de cañerías, incendio y otros daños en casas, departamentos y áreas comunes de condominios.</p>
           </div>
-          ${items.length>1 ? `
-          <label class="sort-box">Ordenar por
-            <select data-list-sort>
-              ${SORT_OPTIONS.map(o=>`<option value="${o.v}"${o.v===listSort?' selected':''}>${o.l}</option>`).join('')}
-            </select>
-          </label>` : ''}
         </div>
         ${backupBannerHtml(items.length)}
+        ${items.length>1 ? `
+        <div class="sort-row">
+          <label class="sort-box">Orden:
+            <select data-list-sort aria-label="Ordenar informes por">
+              ${SORT_OPTIONS.map(o=>`<option value="${o.v}"${o.v===listSort?' selected':''}>${o.l}</option>`).join('')}
+            </select>
+          </label>
+        </div>` : ''}
         ${items.length===0 ? `
           <div class="empty-state">
             <div class="big">Aún no tienes informes</div>
@@ -2348,13 +2351,45 @@ async function driveRestoreOpen(){
       }
       restoreRows.push({iid:f.iid, nombre:f.nombre || ('Informe ' + f.iid), updated:f.updated, estado, sinResp});
     }
-    restoreRows.sort((a,b)=>(b.updated||0)-(a.updated||0));
+    await restoreCargarFechas(base_url_(s), restoreRows);
+    restoreRows.sort((a,b)=>{
+      const x=a.fecha||'', y=b.fecha||'';
+      if(!x && y) return 1; if(x && !y) return -1;               // sin fecha al final
+      return (x===y ? 0 : (x<y ? 1 : -1)) || ((b.updated||0)-(a.updated||0));   // más reciente primero
+    });
     showLoading(false);
     renderRestoreModal();
   }catch(err){
     showLoading(false);
     toast('No se pudo leer Drive: ' + friendlyErr(err));
   }
+}
+function base_url_(s){ return s.backupUrl + (s.backupUrl.indexOf('?')>=0 ? '&' : '?'); }
+// Fecha de inspección de cada informe de Drive: del equipo si ya está al día, de la memoria si no cambió, o leyéndola de Drive.
+async function restoreCargarFechas(base, rows){
+  let cache = {};
+  try{ cache = JSON.parse(localStorage.getItem('cs_fechas_drive')||'{}') || {}; }catch(e){}
+  const faltan = [];
+  for(const r of rows){
+    const local = index.find(e=>e.id===r.iid);
+    if(local && r.estado==='alDia' && local.fecha){ r.fecha = local.fecha; continue; }
+    const c = cache[r.iid];
+    if(c && c.u === r.updated && c.f){ r.fecha = c.f; continue; }
+    faltan.push(r);
+  }
+  let hechos = 0;
+  const leer = async (r)=>{
+    try{
+      const data = await (await fetch(base + 'action=get&iid=' + encodeURIComponent(r.iid))).json();
+      const f = data && data.inspecciones && data.inspecciones[0] && data.inspecciones[0].insp && data.inspecciones[0].insp.meta && data.inspecciones[0].insp.meta.fecha;
+      if(f){ r.fecha = f; cache[r.iid] = {u:r.updated, f}; }
+    }catch(e){ /* si falla, ese informe queda sin fecha y se ordena al final */ }
+    hechos++;
+    showLoading(true, 'Leyendo fechas de inspección… ' + hechos + '/' + faltan.length);
+  };
+  const cola = faltan.slice();
+  await Promise.all([0,1,2,3].map(async ()=>{ while(cola.length) await leer(cola.shift()); }));
+  try{ localStorage.setItem('cs_fechas_drive', JSON.stringify(cache)); }catch(e){}
 }
 function renderRestoreModal(){
   closeRestoreModal();
@@ -2367,7 +2402,7 @@ function renderRestoreModal(){
       <input type="checkbox" class="restore-chk" data-iid="${escapeHtml(r.iid)}" ${r.estado!=='alDia' ? 'checked' : ''} style="margin-top:3px;width:18px;height:18px;flex-shrink:0;">
       <span style="flex:1;min-width:0;">
         <b style="word-break:break-word;">${escapeHtml(r.nombre)}</b><br>
-        <span style="font-size:12px;color:var(--muted);">Modificado en Drive: ${r.updated ? escapeHtml(new Date(r.updated).toLocaleString('es-CL')) : '—'}</span> ${badge(r)}
+        <span style="font-size:12px;color:var(--muted);">${r.fecha ? 'Inspección: ' + escapeHtml(r.fecha.split('-').reverse().join('-')) + ' · ' : ''}Modificado en Drive: ${r.updated ? escapeHtml(new Date(r.updated).toLocaleString('es-CL')) : '—'}</span> ${badge(r)}
         ${r.sinResp ? '<br><span style="font-size:12px;color:#B3261E;font-weight:600;">⚠ Tienes cambios aquí sin respaldar: te preguntaré antes de reemplazarlos</span>' : ''}
       </span>
     </label>`).join('');
